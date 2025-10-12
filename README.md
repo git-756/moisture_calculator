@@ -30,7 +30,7 @@
 
 1.  **リポジトリのクローン**
     ```bash
-    git clone [https://github.com/git-756/moisture_calculator.git](https://github.com/git-756/moisture_calculator.git)
+    git clone https://github.com/git-756/moisture_calculator.git
     cd moisture_calculator
     ```
 

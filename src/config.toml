@@ -6,9 +6,10 @@ max_iterations = 1440      # 最大計算時間（分）。無限ループ防止
 
 # --- 洗濯物の設定 ---
 [laundry]
-default_machine_capacity_kg = 7.0 # 洗濯機のデフォルト容量 (kg)
+default_machine_capacity_kg = 8.0 # 洗濯機のデフォルト容量 (kg)
 initial_moisture_ratio = 0.55   # 乾燥重量に対する初期水分率 (55%)
-base_evaporation_factor = 0.005 # 蒸発の基本係数（この値を調整すると全体の乾燥速度が変わる）
+# ★★★ 乾燥時間が長すぎる問題の修正点 ★★★
+base_evaporation_factor = 0.1   # 蒸発の基本係数（旧: 0.005）
 
 # --- 部屋のデフォルト設定 ---
 [room]
@@ -20,18 +21,30 @@ default_humidity_rh = 60.0
 # --- 換気と外気の設定 ---
 [ventilation]
 default_rate_m3_per_hour = 15.0 # デフォルトの換気量 (m³/h)
-default_outside_temperature_c = 25.0
+default_outside_temperature_c = 20.0
 default_outside_humidity_rh = 60.0
 
-# --- 乾燥を促進する要因の係数 ---
-[factors]
-# 室内サーキュレーション（送風）係数
+# ★★★ UIバグ修正のため、セクションを分割 ★★★
+# --- 洗濯物の種類による係数 ---
+[fabric_factors]
+fabric_cotton_normal = 1.0 # 綿・普通
+fabric_cotton_thick = 0.7  # 綿・厚手
+fabric_synthetic = 1.5     # 化学繊維
+
+# --- 室内サーキュレーション（送風）係数 ---
+[circulation_factors]
 circulation_none = 1.0     # なし
 circulation_low = 1.8      # 弱
 circulation_medium = 2.5   # 中
 circulation_high = 4.0     # 強
 
-# 洗濯物の種類による係数
-fabric_cotton_normal = 1.0 # 綿・普通
-fabric_cotton_thick = 0.7  # 綿・厚手
-fabric_synthetic = 1.5     # 化学繊維   
+# ★★★ UI日本語化のためのセクションを新設 ★★★
+[display_names]
+fabric_cotton_normal = "綿・普通"
+fabric_cotton_thick = "綿・厚手"
+fabric_synthetic = "化学繊維"
+
+circulation_none = "なし"
+circulation_low = "弱"
+circulation_medium = "中"
+circulation_high = "強"

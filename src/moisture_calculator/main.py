@@ -31,7 +31,7 @@ class SimulationThread(QThread):
             dry_mass_g = self.params['capacity_kg'] * self.params['load_factor'] * 1000
             water_g = dry_mass_g * cfg_laundry['initial_moisture_ratio']
             target_water_g = dry_mass_g * cfg_sim['dryness_threshold']
-            initial_water_g = water_g
+            initial_water_g = water_g if water_g > 0 else 1.0
 
             # 部屋
             room_volume_m3 = self.params['room_area'] * self.params['room_height']
@@ -63,10 +63,10 @@ class SimulationThread(QThread):
                         * cfg_laundry['base_evaporation_factor']
                         * self.params['circulation_factor']
                         * self.params['fabric_factor']
-                        * (water_g / initial_water_g) # 乾いてくると蒸発しにくくなる
+                        * (water_g / initial_water_g) 
                     )
                 
-                evaporation_g = min(evaporation_g, water_g) # 残り水分以上に蒸発はしない
+                evaporation_g = min(evaporation_g, water_g)
                 water_g -= evaporation_g
                 room_total_water_g += evaporation_g
 
@@ -80,16 +80,16 @@ class SimulationThread(QThread):
                     dehumidification_g_per_hour += self.calculator.calculate_pet_bottle_dehumidification(self.params['pet_bottle_num'], room_temp_c, self.params['room_humidity'])
 
                 room_total_water_g -= (dehumidification_g_per_hour / 60.0) * time_step_min
+                room_total_water_g = max(room_total_water_g, 0)
 
                 # --- ③ 換気 ---
                 ventilation_rate_m3_per_min = self.params['ventilation_rate'] / 60.0
-                exchange_ratio = min(ventilation_rate_m3_per_min / room_volume_m3, 1.0)
+                exchange_ratio = min(ventilation_rate_m3_per_min / room_volume_m3, 1.0) if room_volume_m3 > 0 else 0
                 
-                # 換気により部屋の水分量が外気に近づく
                 room_total_water_g = room_total_water_g * (1 - exchange_ratio) + (outside_abs_humidity * room_volume_m3) * exchange_ratio
                 
                 # 部屋の絶対湿度と相対湿度を更新
-                room_abs_humidity = room_total_water_g / room_volume_m3
+                room_abs_humidity = room_total_water_g / room_volume_m3 if room_volume_m3 > 0 else 0
                 self.params['room_humidity'] = self.calculator.calculate_rh_from_absolute(room_temp_c, room_abs_humidity)
 
                 # --- ④ 時間経過と進捗報告 ---
@@ -114,7 +114,6 @@ class LaundrySimulatorApp(QWidget):
 
     def load_config(self):
         try:
-            # config.tomlを読み込む
             config_path = Path(__file__).parent.parent / 'config.toml'
             with open(config_path, "rb") as f:
                 self.config = tomllib.load(f)
@@ -126,10 +125,6 @@ class LaundrySimulatorApp(QWidget):
         self.setWindowTitle('洗濯物乾燥シミュレーター')
         main_layout = QVBoxLayout(self)
 
-        # --- 入力パラメータセクション ---
-        form_layout = QFormLayout()
-        
-        # 部屋
         room_group = QGroupBox("部屋の環境")
         room_layout = QFormLayout(room_group)
         self.room_area = QLineEdit(str(self.config['room']['default_area_m2']))
@@ -140,24 +135,25 @@ class LaundrySimulatorApp(QWidget):
         room_layout.addRow("天井の高さ (m):", self.room_height)
         room_layout.addRow("初期気温 (°C):", self.room_temp)
         room_layout.addRow("初期湿度 (%):", self.room_humidity)
+        main_layout.addWidget(room_group)
         
-        # 洗濯物
+        # --- ▼▼▼ UIバグ修正と日本語化 ▼▼▼ ---
         laundry_group = QGroupBox("洗濯物")
         laundry_layout = QFormLayout(laundry_group)
         self.laundry_capacity = QLineEdit(str(self.config['laundry']['default_machine_capacity_kg']))
         self.laundry_load = QComboBox()
         self.laundry_load.addItems([f"{i}割" for i in range(10, 0, -1)])
+        
         self.laundry_fabric = QComboBox()
-        self.laundry_fabric.addItems(self.config['factors'].keys())
+        # 日本語名と英語キーをマッピングする辞書を作成
+        self.fabric_map = {v: k for k, v in self.config['display_names'].items() if k.startswith('fabric')}
+        self.laundry_fabric.addItems(self.fabric_map.keys())
+
         laundry_layout.addRow("洗濯機の容量 (kg):", self.laundry_capacity)
         laundry_layout.addRow("洗濯量:", self.laundry_load)
         laundry_layout.addRow("主な種類:", self.laundry_fabric)
-        
-        # ... 他のUI要素も同様に追加 ...
-        main_layout.addWidget(room_group)
         main_layout.addWidget(laundry_group)
-
-        # 換気
+        
         ventilation_group = QGroupBox("換気と外気")
         ventilation_layout = QFormLayout(ventilation_group)
         self.ventilation_rate = QLineEdit(str(self.config['ventilation']['default_rate_m3_per_hour']))
@@ -168,19 +164,19 @@ class LaundrySimulatorApp(QWidget):
         ventilation_layout.addRow("外気湿度 (%):", self.outside_humidity)
         main_layout.addWidget(ventilation_group)
 
-        # サーキュレーション
         circulation_group = QGroupBox("送風")
         circulation_layout = QHBoxLayout(circulation_group)
         self.circulation_mode = QComboBox()
-        self.circulation_mode.addItems(self.config['factors'].keys())
+        # 日本語名と英語キーをマッピングする辞書を作成
+        self.circulation_map = {v: k for k, v in self.config['display_names'].items() if k.startswith('circulation')}
+        self.circulation_mode.addItems(self.circulation_map.keys())
         circulation_layout.addWidget(self.circulation_mode)
         main_layout.addWidget(circulation_group)
+        # --- ▲▲▲ UIバグ修正と日本語化 ▲▲▲ ---
 
-        # 除湿方式
         dehumidify_group = QGroupBox("除湿方式")
         dehumidify_layout = QVBoxLayout(dehumidify_group)
         
-        # 除湿機
         self.cb_dehumidifier = QCheckBox("除湿機を使う")
         self.dehumidifier_details = QWidget()
         dehumidifier_form = QFormLayout(self.dehumidifier_details)
@@ -191,7 +187,6 @@ class LaundrySimulatorApp(QWidget):
         dehumidify_layout.addWidget(self.cb_dehumidifier)
         dehumidify_layout.addWidget(self.dehumidifier_details)
 
-        # エアコン
         self.cb_ac = QCheckBox("エアコンの除湿を使う")
         self.ac_details = QWidget()
         ac_form = QFormLayout(self.ac_details)
@@ -202,7 +197,6 @@ class LaundrySimulatorApp(QWidget):
         dehumidify_layout.addWidget(self.cb_ac)
         dehumidify_layout.addWidget(self.ac_details)
         
-        # ペットボトル
         self.cb_pet = QCheckBox("凍ったペットボトルを使う")
         self.pet_details = QWidget()
         pet_form = QFormLayout(self.pet_details)
@@ -214,7 +208,6 @@ class LaundrySimulatorApp(QWidget):
         dehumidify_layout.addWidget(self.pet_details)
         main_layout.addWidget(dehumidify_group)
 
-        # --- 実行と結果表示 ---
         self.start_button = QPushButton("シミュレーション開始")
         self.start_button.clicked.connect(self.run_simulation)
         main_layout.addWidget(self.start_button)
@@ -234,6 +227,11 @@ class LaundrySimulatorApp(QWidget):
         
     def run_simulation(self):
         try:
+            # --- ▼▼▼ UIからの値取得部分を修正 ▼▼▼ ---
+            # 選択された日本語名から、対応する英語キーを取得
+            fabric_key = self.fabric_map[self.laundry_fabric.currentText()]
+            circulation_key = self.circulation_map[self.circulation_mode.currentText()]
+            
             params = {
                 "room_area": float(self.room_area.text()),
                 "room_height": float(self.room_height.text()),
@@ -241,8 +239,9 @@ class LaundrySimulatorApp(QWidget):
                 "room_humidity": float(self.room_humidity.text()),
                 "capacity_kg": float(self.laundry_capacity.text()),
                 "load_factor": (10 - self.laundry_load.currentIndex()) / 10.0,
-                "fabric_factor": self.config['factors'][self.laundry_fabric.currentText()],
-                "circulation_factor": self.config['factors'][self.circulation_mode.currentText()],
+                # 英語キーを使ってconfigから係数を取得
+                "fabric_factor": self.config['fabric_factors'][fabric_key],
+                "circulation_factor": self.config['circulation_factors'][circulation_key],
                 "ventilation_rate": float(self.ventilation_rate.text()),
                 "outside_temp": float(self.outside_temp.text()),
                 "outside_humidity": float(self.outside_humidity.text()),
@@ -253,6 +252,7 @@ class LaundrySimulatorApp(QWidget):
                 "use_pet_bottle": self.cb_pet.isChecked(),
                 "pet_bottle_num": int(self.pet_num.text()) if self.cb_pet.isChecked() else 0,
             }
+            # --- ▲▲▲ UIからの値取得部分を修正 ▲▲▲ ---
         except ValueError:
             QMessageBox.warning(self, "入力エラー", "すべてのパラメータを半角数字で正しく入力してください。")
             return

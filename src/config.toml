@@ -1,28 +1,28 @@
 # --- シミュレーションの基本設定 ---
 [simulation]
 time_step_minutes = 1      # シミュレーションの時間刻み（1分ごと）
-dryness_threshold = 0.05   # 残り水分率がこの値になったら乾燥完了とする (5%)
+dryness_threshold = 0.15   # 残り水分率がこの値になったら乾燥完了とする 
 max_iterations = 1440      # 最大計算時間（分）。無限ループ防止用 (24時間)
 
 # --- 洗濯物の設定 ---
 [laundry]
-default_machine_capacity_kg = 8.0 # 洗濯機のデフォルト容量 (kg)
-initial_moisture_ratio = 0.55   # 乾燥重量に対する初期水分率 (55%)
+default_machine_capacity_kg = 7.0 # 洗濯機のデフォルト容量 (kg)
+initial_moisture_ratio = 0.55   # 乾燥重量に対する初期水分率
 # ★★★ 乾燥時間が長すぎる問題の修正点 ★★★
-base_evaporation_factor = 0.1   # 蒸発の基本係数（旧: 0.005）
+base_evaporation_factor = 1.0   # 蒸発の基本係数
 
 # --- 部屋のデフォルト設定 ---
 [room]
-default_area_m2 = 10.0
+default_area_m2 = 50.0
 default_height_m = 2.4
-default_temperature_c = 20.0
-default_humidity_rh = 60.0
+default_temperature_c = 23.0
+default_humidity_rh = 50.0
 
 # --- 換気と外気の設定 ---
 [ventilation]
-default_rate_m3_per_hour = 15.0 # デフォルトの換気量 (m³/h)
+default_rate_m3_per_hour = 60.0 # デフォルトの換気量 (m³/h)
 default_outside_temperature_c = 20.0
-default_outside_humidity_rh = 60.0
+default_outside_humidity_rh = 70.0
 
 # ★★★ UIバグ修正のため、セクションを分割 ★★★
 # --- 洗濯物の種類による係数 ---
@@ -47,4 +47,4 @@ fabric_synthetic = "化学繊維"
 circulation_none = "なし"
 circulation_low = "弱"
 circulation_medium = "中"
-circulation_high = "強"
+circulation_high = "強" 

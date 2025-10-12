@@ -2,27 +2,46 @@ import sys
 import math
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QMessageBox
+    QLabel, QLineEdit, QPushButton, QMessageBox, QTabWidget
 )
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 
-class MoistureCalculator(QWidget):
+class MoistureCalculatorApp(QWidget):
     def __init__(self):
         super().__init__()
         self.init_ui()
 
     def init_ui(self):
-        """GUIの初期設定"""
-        self.setWindowTitle('除湿量計算ツール')
-        self.setGeometry(300, 300, 400, 300)
+        """GUI全体の初期設定"""
+        self.setWindowTitle('多機能湿度計算ツール')
+        self.setGeometry(300, 300, 450, 400)
 
-        # --- レイアウトとウィジェットの作成 ---
+        # 全体をまとめるレイアウト
+        main_layout = QVBoxLayout()
+        
+        # タブウィジェットの作成
+        tabs = QTabWidget()
+        tabs.setFont(QFont("Arial", 12))
+        
+        # 各計算機能のウィジェットを作成
+        self.dehumidifier_tab = self.create_dehumidifier_tab()
+        self.pet_bottle_tab = self.create_pet_bottle_tab()
+
+        # タブにウィジェットを追加
+        tabs.addTab(self.dehumidifier_tab, "除湿機 必要量計算")
+        tabs.addTab(self.pet_bottle_tab, "ペットボトル除湿量計算")
+        
+        main_layout.addWidget(tabs)
+        self.setLayout(main_layout)
+
+    def create_dehumidifier_tab(self):
+        """除湿機の必要除湿量を計算するタブを作成"""
+        tab = QWidget()
         layout = QVBoxLayout()
         grid_layout = QVBoxLayout()
 
-        # 入力フィールドの作成
-        self.inputs = {
+        self.dehumidifier_inputs = {
             "部屋の広さ (m²)": QLineEdit("10"),
             "天井の高さ (m)": QLineEdit("2.4"),
             "現在の気温 (°C)": QLineEdit("25"),
@@ -30,8 +49,7 @@ class MoistureCalculator(QWidget):
             "目標の湿度 (%)": QLineEdit("50"),
         }
 
-        # 各入力フィールドをレイアウトに追加
-        for label_text, line_edit in self.inputs.items():
+        for label_text, line_edit in self.dehumidifier_inputs.items():
             line_edit.setFont(QFont("Arial", 12))
             hbox = QHBoxLayout()
             label = QLabel(label_text)
@@ -40,76 +58,131 @@ class MoistureCalculator(QWidget):
             hbox.addWidget(line_edit)
             grid_layout.addLayout(hbox)
 
-        # 計算ボタン
         calc_button = QPushButton("計算実行")
         calc_button.setFont(QFont("Arial", 14, QFont.Bold))
-        calc_button.clicked.connect(self.calculate)
+        calc_button.clicked.connect(self.calculate_dehumidifier)
 
-        # 結果表示ラベル
-        self.result_label = QLabel("ここに計算結果が表示されます。")
-        self.result_label.setFont(QFont("Arial", 14))
-        self.result_label.setAlignment(Qt.AlignCenter)
-        self.result_label.setStyleSheet("margin-top: 15px; color: #007AFF;")
-
-        # レイアウトにウィジェットを追加
+        self.dehumidifier_result_label = QLabel("ここに計算結果が表示されます。")
+        self.dehumidifier_result_label.setFont(QFont("Arial", 14))
+        self.dehumidifier_result_label.setAlignment(Qt.AlignCenter)
+        self.dehumidifier_result_label.setStyleSheet("margin-top: 15px; color: #007AFF;")
+        
         layout.addLayout(grid_layout)
+        layout.addStretch()
         layout.addWidget(calc_button)
-        layout.addWidget(self.result_label)
-        self.setLayout(layout)
+        layout.addWidget(self.dehumidifier_result_label)
+        layout.addStretch()
+        tab.setLayout(layout)
+        return tab
 
+    def create_pet_bottle_tab(self):
+        """ペットボトルでの除湿量を計算するタブを作成"""
+        tab = QWidget()
+        layout = QVBoxLayout()
+        grid_layout = QVBoxLayout()
+
+        self.pet_bottle_inputs = {
+            "現在の気温 (°C)": QLineEdit("25"),
+            "現在の湿度 (%)": QLineEdit("70"),
+        }
+
+        for label_text, line_edit in self.pet_bottle_inputs.items():
+            line_edit.setFont(QFont("Arial", 12))
+            hbox = QHBoxLayout()
+            label = QLabel(label_text)
+            label.setFont(QFont("Arial", 12))
+            hbox.addWidget(label)
+            hbox.addWidget(line_edit)
+            grid_layout.addLayout(hbox)
+        
+        info_label = QLabel(
+            "※これは推定値です。\n"
+            "500mlペットボトル1本を1時間放置した場合の結露量を計算します。\n"
+            "扇風機などで風を当てると、2〜3倍の効果が見込めます。"
+        )
+        info_label.setFont(QFont("Arial", 10))
+        info_label.setStyleSheet("color: #666;")
+        info_label.setWordWrap(True)
+
+        calc_button = QPushButton("推定量を計算")
+        calc_button.setFont(QFont("Arial", 14, QFont.Bold))
+        calc_button.clicked.connect(self.calculate_pet_bottle)
+
+        self.pet_bottle_result_label = QLabel("ここに推定結果が表示されます。")
+        self.pet_bottle_result_label.setFont(QFont("Arial", 14))
+        self.pet_bottle_result_label.setAlignment(Qt.AlignCenter)
+        self.pet_bottle_result_label.setStyleSheet("margin-top: 15px; color: #28a745;")
+        
+        layout.addLayout(grid_layout)
+        layout.addWidget(info_label)
+        layout.addStretch()
+        layout.addWidget(calc_button)
+        layout.addWidget(self.pet_bottle_result_label)
+        layout.addStretch()
+        tab.setLayout(layout)
+        return tab
+        
     def calculate_absolute_humidity(self, temp_c, humidity_rh):
         """絶対湿度 (g/m³) を計算する"""
-        # ソンク・マグヌスの式を用いて飽和水蒸気圧 E (hPa) を計算
         E = 6.112 * math.exp((17.62 * temp_c) / (243.12 + temp_c))
-        
-        # 気体の状態方程式から飽和水蒸気量 (g/m³) を計算
-        # 水蒸気の気体定数: Rv ≒ 461.5 J/(kg・K)
         temp_k = temp_c + 273.15
-        saturation_vapor_density = (E * 100) / (461.5 * temp_k) * 1000  # g/m³
-        
-        # 絶対湿度を計算
+        saturation_vapor_density = (E * 100) / (461.5 * temp_k) * 1000
         absolute_humidity = saturation_vapor_density * (humidity_rh / 100.0)
         return absolute_humidity
 
-    def calculate(self):
-        """入力値を取得し、必要な除湿量を計算して表示する"""
+    def calculate_dehumidifier(self):
+        """除湿機の必要量を計算"""
         try:
-            # 入力値を取得し、浮動小数点数に変換
-            values = {key: float(widget.text()) for key, widget in self.inputs.items()}
-            
-            area = values["部屋の広さ (m²)"]
-            height = values["天井の高さ (m)"]
-            current_temp = values["現在の気温 (°C)"]
-            current_humidity = values["現在の湿度 (%)"]
-            target_humidity = values["目標の湿度 (%)"]
-
-            if not (0 < area and 0 < height and 0 <= current_humidity <= 100 and 0 <= target_humidity <= 100):
-                raise ValueError("入力値が不正です。")
-
-            # 部屋の体積を計算
-            room_volume = area * height
-            
-            # 現在と目標の絶対湿度を計算
-            current_abs_humidity = self.calculate_absolute_humidity(current_temp, current_humidity)
-            target_abs_humidity = self.calculate_absolute_humidity(current_temp, target_humidity)
-            
-            # 必要な除湿量を計算 (g)
+            values = {key: float(widget.text()) for key, widget in self.dehumidifier_inputs.items()}
+            room_volume = values["部屋の広さ (m²)"] * values["天井の高さ (m)"]
+            current_abs_humidity = self.calculate_absolute_humidity(values["現在の気温 (°C)"], values["現在の湿度 (%)"])
+            target_abs_humidity = self.calculate_absolute_humidity(values["現在の気温 (°C)"], values["目標の湿度 (%)"])
             required_dehumidification = (current_abs_humidity - target_abs_humidity) * room_volume
             
             if required_dehumidification > 0:
-                # 結果をmLに変換して表示 (水の密度を1g/mLとする)
-                self.result_label.setText(f"必要な除湿量: {required_dehumidification:.1f} mL")
+                self.dehumidifier_result_label.setText(f"必要な除湿量: {required_dehumidification:.1f} mL")
             else:
-                self.result_label.setText("除湿は不要です。")
+                self.dehumidifier_result_label.setText("除湿は不要です。")
+        except (ValueError, KeyError):
+            QMessageBox.warning(self, "入力エラー", "数値を正しく入力してください。")
 
-        except ValueError as e:
-            QMessageBox.warning(self, "入力エラー", f"数値を正しく入力してください。\n{e}")
-        except Exception as e:
-            QMessageBox.critical(self, "エラー", f"予期せぬエラーが発生しました: {e}")
+    def calculate_pet_bottle(self):
+        """ペットボトルの除湿量を計算"""
+        try:
+            values = {key: float(widget.text()) for key, widget in self.pet_bottle_inputs.items()}
+            temp = values["現在の気温 (°C)"]
+            humidity = values["現在の湿度 (%)"]
+
+            if not (0 <= humidity <= 100):
+                raise ValueError("湿度は0～100の間で入力してください。")
+
+            # 部屋の空気の絶対湿度 (g/m³)
+            abs_humidity_room = self.calculate_absolute_humidity(temp, humidity)
+            
+            # ボトル表面 (0℃) の飽和絶対湿度 (g/m³)
+            abs_humidity_bottle_surface = self.calculate_absolute_humidity(0, 100)
+
+            # 湿度差 (除湿ポテンシャル)
+            humidity_diff = abs_humidity_room - abs_humidity_bottle_surface
+
+            # 空気が自然に対流してボトル表面に触れる量を経験則で仮定 (m³/h)
+            # この値が計算の「キモ」となる仮定の部分
+            AIR_EXCHANGE_VOLUME_PER_HOUR = 0.7  # 1時間あたり0.7m³の空気が接触すると仮定
+
+            if humidity_diff > 0:
+                # 1時間あたりの除湿量を計算 (g)
+                water_collected_per_hour = humidity_diff * AIR_EXCHANGE_VOLUME_PER_HOUR
+                # 1g ≒ 1mL
+                self.pet_bottle_result_label.setText(f"推定除湿量: {water_collected_per_hour:.1f} mL / h")
+            else:
+                self.pet_bottle_result_label.setText("ほとんど結露しません。")
+
+        except (ValueError, KeyError):
+            QMessageBox.warning(self, "入力エラー", "数値を正しく入力してください。")
 
 def main():
     app = QApplication(sys.argv)
-    window = MoistureCalculator()
+    window = MoistureCalculatorApp()
     window.show()
     sys.exit(app.exec())
 

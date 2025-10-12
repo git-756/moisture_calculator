@@ -1,191 +1,282 @@
 import sys
-import math
+import tomllib
+from pathlib import Path
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QMessageBox, QTabWidget
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, 
+    QPushButton, QComboBox, QCheckBox, QGroupBox, QFormLayout, QMessageBox, QProgressBar
 )
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QThread, Signal
+from .humidity_calculator import HumidityCalculator
 
-class MoistureCalculatorApp(QWidget):
+class SimulationThread(QThread):
+    """シミュレーションをバックグラウンドで実行するためのスレッド"""
+    progress = Signal(int, str)  # 進捗(%)とメッセージ(str)を送信するシグナル
+    finished = Signal(str)       # 最終結果(str)を送信するシグナル
+
+    def __init__(self, params, config):
+        super().__init__()
+        self.params = params
+        self.config = config
+        self.calculator = HumidityCalculator()
+
+    def run(self):
+        try:
+            # --- 1. 初期状態の設定 ---
+            cfg_sim = self.config['simulation']
+            cfg_laundry = self.config['laundry']
+            
+            time_step_min = cfg_sim['time_step_minutes']
+            
+            # 洗濯物
+            dry_mass_g = self.params['capacity_kg'] * self.params['load_factor'] * 1000
+            water_g = dry_mass_g * cfg_laundry['initial_moisture_ratio']
+            target_water_g = dry_mass_g * cfg_sim['dryness_threshold']
+            initial_water_g = water_g
+
+            # 部屋
+            room_volume_m3 = self.params['room_area'] * self.params['room_height']
+            room_temp_c = self.params['room_temp']
+            room_abs_humidity = self.calculator.calculate_absolute_humidity(room_temp_c, self.params['room_humidity'])
+            room_total_water_g = room_abs_humidity * room_volume_m3
+            
+            # 外気
+            outside_abs_humidity = self.calculator.calculate_absolute_humidity(
+                self.params['outside_temp'], self.params['outside_humidity']
+            )
+
+            time_elapsed_min = 0
+
+            # --- 2. シミュレーションループ ---
+            while water_g > target_water_g:
+                if time_elapsed_min >= cfg_sim['max_iterations']:
+                    self.finished.emit("24時間以上かかりました。")
+                    return
+
+                # --- ① 蒸発 ---
+                laundry_surface_abs_humidity = self.calculator.calculate_absolute_humidity(room_temp_c, 100)
+                humidity_diff = laundry_surface_abs_humidity - room_abs_humidity
+                
+                evaporation_g = 0
+                if humidity_diff > 0:
+                    evaporation_g = (
+                        humidity_diff 
+                        * cfg_laundry['base_evaporation_factor']
+                        * self.params['circulation_factor']
+                        * self.params['fabric_factor']
+                        * (water_g / initial_water_g) # 乾いてくると蒸発しにくくなる
+                    )
+                
+                evaporation_g = min(evaporation_g, water_g) # 残り水分以上に蒸発はしない
+                water_g -= evaporation_g
+                room_total_water_g += evaporation_g
+
+                # --- ② 除湿 ---
+                dehumidification_g_per_hour = 0
+                if self.params['use_dehumidifier']:
+                    dehumidification_g_per_hour += self.calculator.calculate_rated_dehumidifier(self.params['dehumidifier_lday'])
+                if self.params['use_ac']:
+                    dehumidification_g_per_hour += self.calculator.calculate_ac_dehumidification(self.params['ac_kw'], room_temp_c, self.params['room_humidity'])
+                if self.params['use_pet_bottle']:
+                    dehumidification_g_per_hour += self.calculator.calculate_pet_bottle_dehumidification(self.params['pet_bottle_num'], room_temp_c, self.params['room_humidity'])
+
+                room_total_water_g -= (dehumidification_g_per_hour / 60.0) * time_step_min
+
+                # --- ③ 換気 ---
+                ventilation_rate_m3_per_min = self.params['ventilation_rate'] / 60.0
+                exchange_ratio = min(ventilation_rate_m3_per_min / room_volume_m3, 1.0)
+                
+                # 換気により部屋の水分量が外気に近づく
+                room_total_water_g = room_total_water_g * (1 - exchange_ratio) + (outside_abs_humidity * room_volume_m3) * exchange_ratio
+                
+                # 部屋の絶対湿度と相対湿度を更新
+                room_abs_humidity = room_total_water_g / room_volume_m3
+                self.params['room_humidity'] = self.calculator.calculate_rh_from_absolute(room_temp_c, room_abs_humidity)
+
+                # --- ④ 時間経過と進捗報告 ---
+                time_elapsed_min += time_step_min
+                progress_percent = int(((initial_water_g - water_g) / (initial_water_g - target_water_g)) * 100)
+                status_msg = f"{time_elapsed_min // 60}時間{time_elapsed_min % 60}分経過 | 残水分: {water_g:.0f}g | 室内湿度: {self.params['room_humidity']:.1f}%"
+                self.progress.emit(progress_percent, status_msg)
+
+            hours = time_elapsed_min // 60
+            minutes = time_elapsed_min % 60
+            self.finished.emit(f"乾燥完了！ 推定時間: {hours}時間 {minutes}分")
+
+        except Exception as e:
+            self.finished.emit(f"エラーが発生しました: {e}")
+
+
+class LaundrySimulatorApp(QWidget):
     def __init__(self):
         super().__init__()
+        self.load_config()
         self.init_ui()
 
+    def load_config(self):
+        try:
+            # config.tomlを読み込む
+            config_path = Path(__file__).parent.parent / 'config.toml'
+            with open(config_path, "rb") as f:
+                self.config = tomllib.load(f)
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"設定ファイルの読み込みに失敗しました: {e}")
+            sys.exit(1)
+            
     def init_ui(self):
-        """GUI全体の初期設定"""
-        self.setWindowTitle('多機能湿度計算ツール')
-        self.setGeometry(300, 300, 500, 420)
+        self.setWindowTitle('洗濯物乾燥シミュレーター')
+        main_layout = QVBoxLayout(self)
 
-        main_layout = QVBoxLayout()
-        tabs = QTabWidget()
-        tabs.setFont(QFont("Arial", 12))
+        # --- 入力パラメータセクション ---
+        form_layout = QFormLayout()
         
-        # 各計算機能のウィジェット（タブ）を作成
-        self.dehumidifier_tab = self.create_dehumidifier_tab()
-        self.rated_dehumidifier_tab = self.create_rated_dehumidifier_tab() # ★ 新設
-        self.ac_tab = self.create_ac_tab()
-        self.pet_bottle_tab = self.create_pet_bottle_tab()
-
-        # タブウィジェットに各タブを追加
-        tabs.addTab(self.dehumidifier_tab, "部屋の必要除湿量")
-        tabs.addTab(self.rated_dehumidifier_tab, "除湿機スペック計算") # ★ 追加
-        tabs.addTab(self.ac_tab, "エアコン除湿量")
-        tabs.addTab(self.pet_bottle_tab, "ペットボトル除湿量")
+        # 部屋
+        room_group = QGroupBox("部屋の環境")
+        room_layout = QFormLayout(room_group)
+        self.room_area = QLineEdit(str(self.config['room']['default_area_m2']))
+        self.room_height = QLineEdit(str(self.config['room']['default_height_m']))
+        self.room_temp = QLineEdit(str(self.config['room']['default_temperature_c']))
+        self.room_humidity = QLineEdit(str(self.config['room']['default_humidity_rh']))
+        room_layout.addRow("広さ (m²):", self.room_area)
+        room_layout.addRow("天井の高さ (m):", self.room_height)
+        room_layout.addRow("初期気温 (°C):", self.room_temp)
+        room_layout.addRow("初期湿度 (%):", self.room_humidity)
         
-        main_layout.addWidget(tabs)
-        self.setLayout(main_layout)
-
-        # 温湿度ウィジェットのリストを作成して連携
-        self.temp_widgets = [
-            self.dehumidifier_inputs["現在の気温 (°C)"],
-            self.pet_bottle_inputs["現在の気温 (°C)"],
-            self.ac_inputs["現在の気温 (°C)"]
-        ]
-        self.humidity_widgets = [
-            self.dehumidifier_inputs["現在の湿度 (%)"],
-            self.pet_bottle_inputs["現在の湿度 (%)"],
-            self.ac_inputs["現在の湿度 (%)"]
-        ]
-
-        # 各ウィジェットのシグナルを接続
-        for widget in self.temp_widgets:
-            widget.textChanged.connect(self.sync_temperature)
-        for widget in self.humidity_widgets:
-            widget.textChanged.connect(self.sync_humidity)
-
-    def sync_values(self, source_widget, target_widgets):
-        """複数のウィジェットの値を同期させる"""
-        text = source_widget.text()
-        for widget in target_widgets:
-            if widget is not source_widget:
-                widget.blockSignals(True)
-                if widget.text() != text:
-                    widget.setText(text)
-                widget.blockSignals(False)
-
-    def sync_temperature(self):
-        """気温の入力フィールドを同期"""
-        sender = self.sender()
-        self.sync_values(sender, self.temp_widgets)
-
-    def sync_humidity(self):
-        """湿度の入力フィールドを同期"""
-        sender = self.sender()
-        self.sync_values(sender, self.humidity_widgets)
-
-    def create_dehumidifier_tab(self):
-        # このメソッドは変更なし
-        tab = QWidget(); layout = QVBoxLayout(); grid_layout = QVBoxLayout()
-        self.dehumidifier_inputs = {"部屋の広さ (m²)": QLineEdit("10"), "天井の高さ (m)": QLineEdit("2.4"), "現在の気温 (°C)": QLineEdit("25"), "現在の湿度 (%)": QLineEdit("70"), "目標の湿度 (%)": QLineEdit("50"),}
-        for label_text, line_edit in self.dehumidifier_inputs.items():
-            line_edit.setFont(QFont("Arial", 12)); hbox = QHBoxLayout(); label = QLabel(label_text); label.setFont(QFont("Arial", 12)); hbox.addWidget(label); hbox.addWidget(line_edit); grid_layout.addLayout(hbox)
-        calc_button = QPushButton("計算実行"); calc_button.setFont(QFont("Arial", 14, QFont.Bold)); calc_button.clicked.connect(self.calculate_dehumidifier)
-        self.dehumidifier_result_label = QLabel("ここに計算結果が表示されます。"); self.dehumidifier_result_label.setFont(QFont("Arial", 14)); self.dehumidifier_result_label.setAlignment(Qt.AlignCenter); self.dehumidifier_result_label.setStyleSheet("margin-top: 15px; color: #007AFF;")
-        layout.addLayout(grid_layout); layout.addStretch(); layout.addWidget(calc_button); layout.addWidget(self.dehumidifier_result_label); layout.addStretch(); tab.setLayout(layout)
-        return tab
-
-    def create_rated_dehumidifier_tab(self):
-        """★ 除湿機の定格能力から時間あたりの除湿量を計算するタブ (新設)"""
-        tab = QWidget()
-        layout = QVBoxLayout()
-        grid_layout = QVBoxLayout()
-
-        self.rated_dehumidifier_input = QLineEdit("6.3")
-        self.rated_dehumidifier_input.setFont(QFont("Arial", 12))
-        hbox = QHBoxLayout()
-        label = QLabel("除湿機の能力 (L/日)")
-        label.setFont(QFont("Arial", 12))
-        hbox.addWidget(label)
-        hbox.addWidget(self.rated_dehumidifier_input)
-        grid_layout.addLayout(hbox)
+        # 洗濯物
+        laundry_group = QGroupBox("洗濯物")
+        laundry_layout = QFormLayout(laundry_group)
+        self.laundry_capacity = QLineEdit(str(self.config['laundry']['default_machine_capacity_kg']))
+        self.laundry_load = QComboBox()
+        self.laundry_load.addItems([f"{i}割" for i in range(10, 0, -1)])
+        self.laundry_fabric = QComboBox()
+        self.laundry_fabric.addItems(self.config['factors'].keys())
+        laundry_layout.addRow("洗濯機の容量 (kg):", self.laundry_capacity)
+        laundry_layout.addRow("洗濯量:", self.laundry_load)
+        laundry_layout.addRow("主な種類:", self.laundry_fabric)
         
-        info_label = QLabel("除湿機のカタログスペック値 (L/日) を入力すると、\n1時間あたりの除湿量を計算します。"); info_label.setFont(QFont("Arial", 10)); info_label.setStyleSheet("color: #666;"); info_label.setWordWrap(True)
-        calc_button = QPushButton("計算実行"); calc_button.setFont(QFont("Arial", 14, QFont.Bold)); calc_button.clicked.connect(self.calculate_rated_dehumidifier)
-        self.rated_dehumidifier_result_label = QLabel("ここに計算結果が表示されます。"); self.rated_dehumidifier_result_label.setFont(QFont("Arial", 14)); self.rated_dehumidifier_result_label.setAlignment(Qt.AlignCenter); self.rated_dehumidifier_result_label.setStyleSheet("margin-top: 15px; color: #6f42c1;")
+        # ... 他のUI要素も同様に追加 ...
+        main_layout.addWidget(room_group)
+        main_layout.addWidget(laundry_group)
+
+        # 換気
+        ventilation_group = QGroupBox("換気と外気")
+        ventilation_layout = QFormLayout(ventilation_group)
+        self.ventilation_rate = QLineEdit(str(self.config['ventilation']['default_rate_m3_per_hour']))
+        self.outside_temp = QLineEdit(str(self.config['ventilation']['default_outside_temperature_c']))
+        self.outside_humidity = QLineEdit(str(self.config['ventilation']['default_outside_humidity_rh']))
+        ventilation_layout.addRow("換気量 (m³/h):", self.ventilation_rate)
+        ventilation_layout.addRow("外気温 (°C):", self.outside_temp)
+        ventilation_layout.addRow("外気湿度 (%):", self.outside_humidity)
+        main_layout.addWidget(ventilation_group)
+
+        # サーキュレーション
+        circulation_group = QGroupBox("送風")
+        circulation_layout = QHBoxLayout(circulation_group)
+        self.circulation_mode = QComboBox()
+        self.circulation_mode.addItems(self.config['factors'].keys())
+        circulation_layout.addWidget(self.circulation_mode)
+        main_layout.addWidget(circulation_group)
+
+        # 除湿方式
+        dehumidify_group = QGroupBox("除湿方式")
+        dehumidify_layout = QVBoxLayout(dehumidify_group)
         
-        layout.addLayout(grid_layout); layout.addWidget(info_label); layout.addStretch(); layout.addWidget(calc_button)
-        layout.addWidget(self.rated_dehumidifier_result_label); layout.addStretch(); tab.setLayout(layout)
-        return tab
+        # 除湿機
+        self.cb_dehumidifier = QCheckBox("除湿機を使う")
+        self.dehumidifier_details = QWidget()
+        dehumidifier_form = QFormLayout(self.dehumidifier_details)
+        self.dehumidifier_lday = QLineEdit("6.3")
+        dehumidifier_form.addRow("能力 (L/日):", self.dehumidifier_lday)
+        self.dehumidifier_details.setVisible(False)
+        self.cb_dehumidifier.toggled.connect(self.dehumidifier_details.setVisible)
+        dehumidify_layout.addWidget(self.cb_dehumidifier)
+        dehumidify_layout.addWidget(self.dehumidifier_details)
 
-    def create_ac_tab(self):
-        # このメソッドは変更なし
-        tab = QWidget(); layout = QVBoxLayout(); grid_layout = QVBoxLayout()
-        self.ac_inputs = {"エアコンの冷房能力 (kW)": QLineEdit("2.2"), "現在の気温 (°C)": QLineEdit("25"), "現在の湿度 (%)": QLineEdit("70"),}
-        for label_text, line_edit in self.ac_inputs.items():
-            line_edit.setFont(QFont("Arial", 12)); hbox = QHBoxLayout(); label = QLabel(label_text); label.setFont(QFont("Arial", 12)); hbox.addWidget(label); hbox.addWidget(line_edit); grid_layout.addLayout(hbox)
-        info_label = QLabel("※室内の温湿度とエアコンの能力から、より現実に近い\n除湿量を計算します。高温高湿なほど除湿量は増えます。"); info_label.setFont(QFont("Arial", 10)); info_label.setStyleSheet("color: #666;"); info_label.setWordWrap(True)
-        calc_button = QPushButton("推定量を計算"); calc_button.setFont(QFont("Arial", 14, QFont.Bold)); calc_button.clicked.connect(self.calculate_ac)
-        self.ac_result_label = QLabel("ここに推定結果が表示されます。"); self.ac_result_label.setFont(QFont("Arial", 14)); self.ac_result_label.setAlignment(Qt.AlignCenter); self.ac_result_label.setStyleSheet("margin-top: 15px; color: #fd7e14;")
-        layout.addLayout(grid_layout); layout.addWidget(info_label); layout.addStretch(); layout.addWidget(calc_button); layout.addWidget(self.ac_result_label); layout.addStretch(); tab.setLayout(layout)
-        return tab
+        # エアコン
+        self.cb_ac = QCheckBox("エアコンの除湿を使う")
+        self.ac_details = QWidget()
+        ac_form = QFormLayout(self.ac_details)
+        self.ac_kw = QLineEdit("2.2")
+        ac_form.addRow("冷房能力 (kW):", self.ac_kw)
+        self.ac_details.setVisible(False)
+        self.cb_ac.toggled.connect(self.ac_details.setVisible)
+        dehumidify_layout.addWidget(self.cb_ac)
+        dehumidify_layout.addWidget(self.ac_details)
+        
+        # ペットボトル
+        self.cb_pet = QCheckBox("凍ったペットボトルを使う")
+        self.pet_details = QWidget()
+        pet_form = QFormLayout(self.pet_details)
+        self.pet_num = QLineEdit("2")
+        pet_form.addRow("本数:", self.pet_num)
+        self.pet_details.setVisible(False)
+        self.cb_pet.toggled.connect(self.pet_details.setVisible)
+        dehumidify_layout.addWidget(self.cb_pet)
+        dehumidify_layout.addWidget(self.pet_details)
+        main_layout.addWidget(dehumidify_group)
 
-    def create_pet_bottle_tab(self):
-        # このメソッドは変更なし
-        tab = QWidget(); layout = QVBoxLayout(); grid_layout = QVBoxLayout()
-        self.pet_bottle_inputs = {"現在の気温 (°C)": QLineEdit("25"), "現在の湿度 (%)": QLineEdit("70"),}
-        for label_text, line_edit in self.pet_bottle_inputs.items():
-            line_edit.setFont(QFont("Arial", 12)); hbox = QHBoxLayout(); label = QLabel(label_text); label.setFont(QFont("Arial", 12)); hbox.addWidget(label); hbox.addWidget(line_edit); grid_layout.addLayout(hbox)
-        info_label = QLabel("※500mlペットボトル1本を1時間放置した場合の結露量を計算します。"); info_label.setFont(QFont("Arial", 10)); info_label.setStyleSheet("color: #666;")
-        calc_button = QPushButton("推定量を計算"); calc_button.setFont(QFont("Arial", 14, QFont.Bold)); calc_button.clicked.connect(self.calculate_pet_bottle)
-        self.pet_bottle_result_label = QLabel("ここに推定結果が表示されます。"); self.pet_bottle_result_label.setFont(QFont("Arial", 14)); self.pet_bottle_result_label.setAlignment(Qt.AlignCenter); self.pet_bottle_result_label.setStyleSheet("margin-top: 15px; color: #28a745;")
-        layout.addLayout(grid_layout); layout.addWidget(info_label); layout.addStretch(); layout.addWidget(calc_button); layout.addWidget(self.pet_bottle_result_label); layout.addStretch(); tab.setLayout(layout)
-        return tab
+        # --- 実行と結果表示 ---
+        self.start_button = QPushButton("シミュレーション開始")
+        self.start_button.clicked.connect(self.run_simulation)
+        main_layout.addWidget(self.start_button)
+        
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setTextVisible(False)
+        main_layout.addWidget(self.progress_bar)
 
-    def calculate_absolute_humidity(self, temp_c, humidity_rh):
-        E = 6.112 * math.exp((17.62 * temp_c) / (243.12 + temp_c)); temp_k = temp_c + 273.15
-        saturation_vapor_density = (E * 100) / (461.5 * temp_k) * 1000
-        return saturation_vapor_density * (humidity_rh / 100.0)
-
-    def calculate_dehumidifier(self):
+        self.status_label = QLabel("ここに経過が表示されます。")
+        self.status_label.setAlignment(Qt.AlignCenter)
+        main_layout.addWidget(self.status_label)
+        
+        self.result_label = QLabel("ここに結果が表示されます。")
+        self.result_label.setAlignment(Qt.AlignCenter)
+        self.result_label.setStyleSheet("font-size: 18px; font-weight: bold; color: #007AFF;")
+        main_layout.addWidget(self.result_label)
+        
+    def run_simulation(self):
         try:
-            values = {k: float(v.text()) for k, v in self.dehumidifier_inputs.items()}
-            room_volume = values["部屋の広さ (m²)"] * values["天井の高さ (m)"]
-            current_abs = self.calculate_absolute_humidity(values["現在の気温 (°C)"], values["現在の湿度 (%)"])
-            target_abs = self.calculate_absolute_humidity(values["現在の気温 (°C)"], values["目標の湿度 (%)"])
-            required = (current_abs - target_abs) * room_volume
-            self.dehumidifier_result_label.setText(f"必要な除湿量: {required:.1f} mL" if required > 0 else "除湿は不要です。")
-        except (ValueError, KeyError): QMessageBox.warning(self, "入力エラー", "数値を正しく入力してください。")
+            params = {
+                "room_area": float(self.room_area.text()),
+                "room_height": float(self.room_height.text()),
+                "room_temp": float(self.room_temp.text()),
+                "room_humidity": float(self.room_humidity.text()),
+                "capacity_kg": float(self.laundry_capacity.text()),
+                "load_factor": (10 - self.laundry_load.currentIndex()) / 10.0,
+                "fabric_factor": self.config['factors'][self.laundry_fabric.currentText()],
+                "circulation_factor": self.config['factors'][self.circulation_mode.currentText()],
+                "ventilation_rate": float(self.ventilation_rate.text()),
+                "outside_temp": float(self.outside_temp.text()),
+                "outside_humidity": float(self.outside_humidity.text()),
+                "use_dehumidifier": self.cb_dehumidifier.isChecked(),
+                "dehumidifier_lday": float(self.dehumidifier_lday.text()) if self.cb_dehumidifier.isChecked() else 0,
+                "use_ac": self.cb_ac.isChecked(),
+                "ac_kw": float(self.ac_kw.text()) if self.cb_ac.isChecked() else 0,
+                "use_pet_bottle": self.cb_pet.isChecked(),
+                "pet_bottle_num": int(self.pet_num.text()) if self.cb_pet.isChecked() else 0,
+            }
+        except ValueError:
+            QMessageBox.warning(self, "入力エラー", "すべてのパラメータを半角数字で正しく入力してください。")
+            return
+            
+        self.start_button.setEnabled(False)
+        self.result_label.setText("計算中...")
+        self.thread = SimulationThread(params, self.config)
+        self.thread.progress.connect(self.update_progress)
+        self.thread.finished.connect(self.on_finished)
+        self.thread.start()
+
+    def update_progress(self, percent, message):
+        self.progress_bar.setValue(percent)
+        self.status_label.setText(message)
     
-    def calculate_rated_dehumidifier(self):
-        """★ 定格能力から時間あたりの除湿量を計算 (新設)"""
-        try:
-            capacity_per_day_l = float(self.rated_dehumidifier_input.text())
-            if not capacity_per_day_l > 0: raise ValueError("能力は正の値を入力してください。")
-            
-            # (L/日) -> (mL/時) に変換
-            capacity_per_hour_ml = (capacity_per_day_l * 1000) / 24
-            
-            self.rated_dehumidifier_result_label.setText(f"1時間あたり: {capacity_per_hour_ml:.0f} mL / h")
-        except (ValueError, KeyError) as e:
-            QMessageBox.warning(self, "入力エラー", f"数値を正しく入力してください。\n{e}")
-
-    def calculate_ac(self):
-        try:
-            OUTLET_AIR_TEMP_C, OUTLET_AIR_HUMIDITY_RH, AIR_VOLUME_PER_KW_PER_HOUR = 12.0, 95.0, 220.0
-            values = {k: float(v.text()) for k, v in self.ac_inputs.items()}
-            ac_capacity_kw, current_temp, current_humidity = values["エアコンの冷房能力 (kW)"], values["現在の気温 (°C)"], values["現在の湿度 (%)"]
-            if not ac_capacity_kw > 0: raise ValueError("冷房能力は正の値を入力してください。")
-            abs_humidity_in = self.calculate_absolute_humidity(current_temp, current_humidity)
-            abs_humidity_out = self.calculate_absolute_humidity(OUTLET_AIR_TEMP_C, OUTLET_AIR_HUMIDITY_RH)
-            humidity_diff_per_m3 = abs_humidity_in - abs_humidity_out
-            if humidity_diff_per_m3 <= 0: self.ac_result_label.setText("ほとんど除湿されません。"); return
-            total_air_volume_per_hour = ac_capacity_kw * AIR_VOLUME_PER_KW_PER_HOUR
-            water_collected_g_per_hour = humidity_diff_per_m3 * total_air_volume_per_hour
-            self.ac_result_label.setText(f"推定除湿量: {water_collected_g_per_hour:.0f} mL / h")
-        except (ValueError, KeyError) as e: QMessageBox.warning(self, "入力エラー", f"数値を正しく入力してください。\n{e}")
-
-    def calculate_pet_bottle(self):
-        try:
-            values = {k: float(v.text()) for k, v in self.pet_bottle_inputs.items()}
-            abs_room = self.calculate_absolute_humidity(values["現在の気温 (°C)"], values["現在の湿度 (%)"])
-            abs_bottle = self.calculate_absolute_humidity(0, 100); diff = abs_room - abs_bottle
-            self.pet_bottle_result_label.setText(f"推定除湿量: {diff * 0.7:.1f} mL / h" if diff > 0 else "ほとんど結露しません。")
-        except (ValueError, KeyError): QMessageBox.warning(self, "入力エラー", "数値を正しく入力してください。")
+    def on_finished(self, result):
+        self.result_label.setText(result)
+        self.progress_bar.setValue(0)
+        self.status_label.setText("シミュレーション完了")
+        self.start_button.setEnabled(True)
 
 def main():
     app = QApplication(sys.argv)
-    window = MoistureCalculatorApp()
+    window = LaundrySimulatorApp()
     window.show()
     sys.exit(app.exec())
 
